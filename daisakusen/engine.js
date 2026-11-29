@@ -56,18 +56,37 @@
     normal(side){
       const x=this.player.x+(side==="z"?-1:1)*C.shot.offset;
       if(!combat(x)||this.shots.filter(a=>!a.dead&&a.slot===side).length>=C.shot.slots)return false;
-      this.soul(x,side,"normal");this.event("shot");return true;
+      this.soul(x,side,"normal",{x:this.player.x+(side==="z"?-1:1)*C.toss.originOffset,y:this.player.y+C.toss.originY});
+      this.event("shot");return true;
     }
-    soul(x,slot=null,kind="normal"){
+    soul(x,slot=null,kind="normal",origin=null){
       if(!combat(x))return null;
       const a={id:++this.id,x,baseX:x,y:S.ground,age:0,phase:C.shot.phase,slot,kind,hit:C.shot.hit,kills:0,state:"fall",radius:kind==="firework"?C.special.firework.radius:C.shot.radius};
+      if(origin&&C.toss.seconds>0){
+        a.flight={x:origin.x,y:origin.y,elapsed:0,seconds:C.toss.seconds,upwardSpeed:C.toss.upwardSpeed};
+        a.x=origin.x;a.y=origin.y;a.state="toss";
+      }
       this.shots.push(a);return a;
+    }
+    moveShot(a,dt){
+      if(a.state==="toss"){
+        const f=a.flight,used=Math.min(dt,Math.max(0,f.seconds-f.elapsed));
+        f.elapsed=Math.min(f.seconds,f.elapsed+used);
+        const u=f.elapsed/f.seconds,u2=u*u,u3=u2*u;
+        // 上向きに放り、地下入口で落下速度へ接続する。描画と判定はこの座標を共有。
+        a.x=f.x+(a.baseX-f.x)*(3*u2-2*u3);
+        a.y=(2*u3-3*u2+1)*f.y+(u3-2*u2+u)*(-f.upwardSpeed*f.seconds)+(-2*u3+3*u2)*S.ground+(u3-u2)*(C.shot.speed*f.seconds);
+        dt-=used;
+        if(f.elapsed<f.seconds-1e-9)return;
+        a.state="fall";a.x=a.baseX;a.y=S.ground;delete a.flight;
+      }
+      if(dt>0){a.age+=dt;a.y+=(a.kind==="weight"?C.special.weight.speed:C.shot.speed)*dt;if(a.kind!=="weight")a.x=a.baseX+C.shot.amplitude*Math.sin(a.phase+a.age*2*Math.PI/C.shot.period);}
     }
     special(){
       const kind=this.held;this.held=null;this.event(kind);
       if(kind==="weight")this.shots.push({id:++this.id,x:this.player.x,y:S.ground,hit:C.special.weight.hit,kind,state:"fall",kills:0,age:0,slot:null});
       else if(kind==="firework")this.soul(this.player.x,null,kind);
-      else if(kind==="barrage")for(let i=0;i<C.special.barrage.count;i++)this.soul(this.player.x+(i-(C.special.barrage.count-1)/2)*C.special.barrage.spacing,null,"barrage");
+      else if(kind==="barrage")for(let i=0;i<C.special.barrage.count;i++)this.soul(this.player.x+(i-(C.special.barrage.count-1)/2)*C.special.barrage.spacing,null,"barrage",{x:this.player.x,y:this.player.y+C.toss.originY});
     }
     attacks(dt,input){
       const due=[];
@@ -103,7 +122,7 @@
       e.inCombat=inside;
       if(e.x<-conf.size[0]/2-1||e.x>S.width+conf.size[0]/2+1){e.dead=true;e.warning=null;}
     }
-    explode(a){a.state="explode";a.remaining=a.kind==="firework"?C.special.firework.duration:C.shot.duration;this.event("explosion",{big:a.kind==="firework"});}
+    explode(a){a.state="explode";delete a.flight;a.remaining=a.kind==="firework"?C.special.firework.duration:C.shot.duration;this.event("explosion",{big:a.kind==="firework"});}
     defeat(e,a){
       if(e.dead)return;e.dead=true;e.warning=null;a.kills++;
       const combo=Math.min(C.score.comboMax,a.kills),depth=(C.score.bands.find(b=>e.y<b[0])||C.score.bands.at(-1))[1],points=C.enemy.types[e.type].score*depth*combo;
@@ -140,8 +159,8 @@
       // Attack creation order determines attribution; victims are shallow→deep, left→right, then stable ID.
       for(const a of this.shots){
         if(a.state==="explode"){a.remaining-=dt;if(a.remaining<=1e-9){a.dead=true;continue;}}
-        else {a.age+=dt;a.y+=(a.kind==="weight"?C.special.weight.speed:C.shot.speed)*dt;if(a.kind!=="weight")a.x=a.baseX+C.shot.amplitude*Math.sin(a.phase+a.age*2*Math.PI/C.shot.period);}
-        if(a.state==="fall"&&a.kind!=="weight"&&(this.enemies.some(e=>!e.dead&&box(a,e))||this.bullets.some(b=>!b.dead&&box(a,b))))this.explode(a);
+        else this.moveShot(a,dt);
+        if(a.state!=="explode"&&a.kind!=="weight"&&(this.enemies.some(e=>!e.dead&&box(a,e))||this.bullets.some(b=>!b.dead&&box(a,b))))this.explode(a);
         const hit=a.state==="explode"?circle:box;
         for(const e of this.enemies.filter(e=>!e.dead&&hit(a,e)).sort(order))this.defeat(e,a);
         for(const b of this.bullets)if(!b.dead&&hit(a,b))b.dead=true;
